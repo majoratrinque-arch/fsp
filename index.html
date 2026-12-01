@@ -1250,11 +1250,28 @@ var SEASONS = [{ re: /sportsmen/i, months: [5, 6, 7], label: 'summer only (Jun�
 var NOT_PROJECTED = /^(other|coaching)$/i;
 function seasonOf(src) { return SEASONS.filter(function (x) { return x.re.test(src); })[0] || null; }
 function inSeason(src, mi) { var se = seasonOf(src); return !se || se.months.indexOf(mi) >= 0; }
-// You invest a set amount every Monday (Settings → Investing). Spending categories only hold spending.
+// Your planned Monday deposit (Settings). Estimates use deposits() below, your real average. Spending categories only hold spending.
 function autoInvest() { var v = D.settings && D.settings.autoInvest; return v == null ? 200 : +v; }
 function mondaysIn(fromExcl, toIncl) { var n = 0, d = addDaysStr(fromExcl, 1); while (d <= toIncl) { if (dt(d).getUTCDay() === 1) n++; d = addDaysStr(d, 1); } return n; }
-function investedInMonth(mi) { var y = D.today.slice(0, 4), first = y + '-' + ('0' + (mi + 1)).slice(-2) + '-01', last = iso10(new Date(Date.UTC(+y, mi + 1, 0)));
-  if (first > D.today) return 0; return mondaysIn(addDaysStr(first, -1), last < D.today ? last : D.today) * autoInvest(); }
+// What you actually deposit, from the "$ to investing" row on your Net Worth tab (missed weeks and top-ups included).
+// Averages your last 6 recorded months; a blank month inside that stretch counts as $0. Falls back to the Monday plan with no history.
+function deposits() {
+  var nw = D.netWorth, c = nw && nw.contributions, last = nw ? nw.lastMonth : -1, first = -1;
+  if (c) for (var i = 0; i <= last; i++) if (c[i] != null) { first = i; break; }
+  if (first < 0) { var pm = autoInvest() * 52 / 12; return { monthly: pm, weekly: autoInvest(), n: 0, real: false }; }
+  var from = Math.max(first, last - 5), tot = 0, n = 0;
+  for (var j = from; j <= last; j++) { tot += c[j] || 0; n++; }
+  var mo = tot / n; return { monthly: mo, weekly: mo * 12 / 52, n: n, real: true };
+}
+function depositMo() { return Math.round(deposits().monthly / 25) * 25; }
+function depositNote() { var d = deposits(); return d.real
+  ? 'You’ve deposited about ' + money(d.monthly, 0) + '/mo on average (last ' + d.n + ' month' + (d.n === 1 ? '' : 's') + ' on your Net Worth tab)'
+  : money(autoInvest(), 0) + ' every Monday ≈ ' + money(d.monthly, 0) + '/mo (no deposits on your Net Worth tab yet)'; }
+function investedInMonth(mi) { var nw = D.netWorth, c = nw && nw.contributions;
+  if (c && nw.lastMonth >= mi && c[mi] != null) return c[mi];
+  if (c && nw.lastMonth >= mi && deposits().real) return 0;
+  var y = D.today.slice(0, 4), first = y + '-' + ('0' + (mi + 1)).slice(-2) + '-01', last = iso10(new Date(Date.UTC(+y, mi + 1, 0)));
+  if (first > D.today) return 0; return mondaysIn(addDaysStr(first, -1), last < D.today ? last : D.today) * deposits().weekly; }
 function iso10(d) { return d.toISOString().slice(0, 10); }
 function isShiftSource(src) { return D.shiftSource ? src === D.shiftSource : /goldfish/i.test(src); }
 function calcProjection() {
@@ -1388,7 +1405,7 @@ function nwEstimate() {
   var income = 0, invest = 0, spent = 0, saved = 0;
   for (var k = i + 1; k <= cur; k++) { var m = D.monthly[k]; income += m.income;
     Object.keys(m.byCategory).forEach(function (c) { var v = m.byCategory[c]; if (c === 'Savings') saved += v; else if (c !== 'Investment') spent += v; }); }
-  invest = mondaysIn(iso10(new Date(Date.UTC(+D.today.slice(0, 4), i + 1, 0))), D.today) * autoInvest();
+  invest = Math.round(mondaysIn(iso10(new Date(Date.UTC(+D.today.slice(0, 4), i + 1, 0))), D.today) * deposits().weekly);
   var mret = null, beta = 1, betaN = 0;
   if (mk && mk.monthEnd && mk.monthEnd[i + 1] && mk.latest) {
     mret = mk.latest.c / mk.monthEnd[i + 1] - 1;
@@ -1426,7 +1443,7 @@ function estimateCard(e, st) {
   var h = '<div class="card"><div class="label">How today’s estimate is worked out</div><div class="list">';
   h += '<div class="row"><span>Your ' + from + ' entry</span><span class="num">' + money(st.cur, 0) + '</span></div>';
   h += line('Income since', e.income, months + ' from your month tabs');
-  h += line('Spending since', -e.spent, e.invest ? money(e.invest, 0) + ' moved to investing (' + money(autoInvest(), 0) + ' every Monday, no change in net worth)' : '');
+  h += line('Spending since', -e.spent, e.invest ? money(e.invest, 0) + ' likely moved to investing (your average deposit pace, no change in net worth)' : '');
   if (e.mret == null) h += '<div class="row"><span>Market<br><span class="muted">Market data isn’t loaded yet — check back in a minute</span></span><span class="num">$0</span></div>';
   else h += line('Market', e.growth, 'S&P 500 ' + (e.mret >= 0 ? '+' : '−') + pct(Math.abs(e.mret), 1) + ' since ' + from + ' × your ' + e.beta.toFixed(2) + ' market sensitivity');
   h += '<div class="row"><span><b>Estimate today</b></span><span class="num">' + money(e.total, 0) + '</span></div></div>';
@@ -1618,8 +1635,8 @@ function openRecap(mi) {
   if (sd && sd.list) { var mk2 = D.today.slice(0, 4) + '-' + ('0' + (mi + 1)).slice(-2), sh = sd.list.filter(function (e) { return e.start.slice(0, 7) === mk2; });
     if (sh.length) t.push(tile('Hours worked', hrs(sum(sh.map(function (e) { return e.hours; }))), sh.length + ' shift' + (sh.length === 1 ? '' : 's'))); }
   t.push(tile('Spent', money(m.byCategory.Spending || 0, 0), spendCats.length && spendCats[0] !== 'Spending' ? 'Most on ' + esc(spendCats[0]) : m.income ? pct((m.byCategory.Spending || 0) / m.income) + ' of what you earned' : ''));
-  var put = investedInMonth(mi), dep = nw && nw.contributions && nw.contributions[mi];
-  t.push(tile('Invested', money(put, 0), (m.income ? pct(put / m.income) + ' of what you earned' : '') + (dep ? ' · added ' + money(dep, 0) + ' to the account' : '')));
+  var put = investedInMonth(mi);
+  t.push(tile('Invested', money(put, 0), m.income ? pct(put / m.income) + ' of what you earned' : ''));
   if (nw && nw.total[mi] != null && mi > 0 && nw.total[mi - 1] != null) { var d = nw.total[mi] - nw.total[mi - 1];
     t.push(tile('Net worth', (d >= 0 ? '+' : '−') + money(Math.abs(d), 0), 'now ' + money(nw.total[mi], 0))); }
   var ip = nw && nw.investPct && nw.investPct[mi], sp = mk && mk.monthEnd && mk.monthEnd[mi] && mk.monthEnd[mi + 1] ? mk.monthEnd[mi + 1] / mk.monthEnd[mi] - 1 : null;
@@ -1699,7 +1716,7 @@ function openSettings() {
       ? '<div class="muted" style="margin-bottom:6px">On: FSP asks for Face ID when it opens.</div><button class="btn block" style="margin:0" onclick="store(LOCK_KEY, null); toast(\'Face ID is off\'); openSettings()">Turn off Face ID</button>'
       : '<button class="btn primary block" style="margin:0" onclick="enableFaceId()">Turn on Face ID</button>') +
     '<div class="muted" style="margin-top:6px" id="fidInfo">' + faceIdInfo() + '</div></div>';
-  h += '<div class="field"><span>Auto-invest every Monday</span><div style="display:flex;gap:8px"><input class="input money" id="aiAmt" inputmode="decimal" value="' + autoInvest() + '"><button class="btn" style="margin:0" ' + on(function () {
+  h += '<div class="field"><span>Planned deposit every Monday</span><div class="muted" style="margin-bottom:6px">' + (deposits().real ? 'Not used for estimates: FSP uses your real deposit average instead (' + money(deposits().monthly, 0) + '/mo).' : 'Used until your Net Worth tab has deposits.') + '</div><div style="display:flex;gap:8px"><input class="input money" id="aiAmt" inputmode="decimal" value="' + autoInvest() + '"><button class="btn" style="margin:0" ' + on(function () {
     var v = parseFloat(String(document.getElementById('aiAmt').value).replace(/[$,\s]/g, '')); if (!(v >= 0)) return toast('Enter an amount');
     act('setSettings', [{ autoInvest: v }], function () { toast('Saved'); }, function (d) { d.settings = d.settings || {}; d.settings.autoInvest = v; }); }) + '>Save</button></div></div>';
   h += '<div class="field"><span>Work shifts</span><button class="btn block" style="text-align:left;margin:0" ' + on(openShiftSettings) + '>' + (D.shifts && D.shifts.connected ? 'Rippling · connected' + (hourlyRate() ? ' · ' + money(hourlyRate()) + '/hr' + (taxRate() ? ', ' + taxRate() + '% tax' : '') : '') : 'Not connected') + ' ›</button></div>';
@@ -1849,15 +1866,13 @@ function screenNetWorthBody() {
   }).join('') + '</div>';
 
   // Future Networth
-  var weeklyMo = Math.round(autoInvest() * 52 / 12 / 25) * 25;
+  var weeklyMo = depositMo();
   if (!proj) proj = { rate: 7, addInv: weeklyMo, addCash: 0 };
-  var avgInv = Math.round(st.contributionsYTD / (st.i + 1) / 25) * 25;
   h += '<div class="section">Future net worth</div><div class="card"><div class="label">Projected</div>' +
     '<div class="big" id="projBig"></div><div class="chart" id="projChart"></div>' +
     '<label class="field"><span>Yearly return · <b id="rateV">' + proj.rate + '%</b></span><input type="range" min="0" max="12" step="0.5" value="' + proj.rate + '" oninput="proj.rate=+this.value;drawProj()"></label>' +
     '<label class="field"><span>Invest each month · <b id="addInvV">' + money(proj.addInv, 0) + '</b></span><input type="range" min="0" max="2000" step="25" id="addInvR" value="' + proj.addInv + '" oninput="proj.addInv=+this.value;drawProj()"></label>' +
-    '<div class="muted">' + money(autoInvest(), 0) + ' every Monday ≈ ' + money(weeklyMo, 0) + '/mo' + (proj.addInv !== weeklyMo ? ' · <a href="#" style="color:var(--accent);font-weight:600" ' + on(function (ev) { ev.preventDefault(); proj.addInv = weeklyMo; document.getElementById('addInvR').value = weeklyMo; drawProj(); }) + '>use it</a>' : '') +
-    (avgInv ? ' · you’ve added ' + money(avgInv, 0) + '/mo to the account this year' : '') + '</div>' +
+    '<div class="muted">' + depositNote() + (proj.addInv !== weeklyMo ? ' · <a href="#" style="color:var(--accent);font-weight:600" ' + on(function (ev) { ev.preventDefault(); proj.addInv = weeklyMo; document.getElementById('addInvR').value = weeklyMo; drawProj(); }) + '>use it</a>' : '') + '</div>' +
     '<label class="field"><span>Save to cash each month · <b id="addCashV">' + money(proj.addCash, 0) + '</b></span><input type="range" min="0" max="2000" step="25" value="' + proj.addCash + '" oninput="proj.addCash=+this.value;drawProj()"></label>' +
     '<div class="label" style="margin-top:16px">Milestones</div><div class="list" id="milestones"></div>' +
     '<div class="muted" style="margin-top:8px">Investments grow at the yearly return; cash doesn’t grow. ' +
@@ -1870,7 +1885,8 @@ function screenNetWorthBody() {
 var FIRE_DEF = { age: 20, retireAge: 65, spend: 40000, wr: 4, ret: 7, monthly: null, barista: 20000, countCash: false };
 function fireIn() { var f = {}; try { f = JSON.parse(store('fsp-fire') || '{}') || {}; } catch (e) {}
   var o = {}; Object.keys(FIRE_DEF).forEach(function (k) { o[k] = f[k] != null ? f[k] : FIRE_DEF[k]; });
-  if (o.monthly == null) o.monthly = Math.round(autoInvest() * 52 / 12 / 25) * 25; return o; }
+  // Follows your real deposit average until you move the slider yourself (875 = the old $200-a-Monday default).
+  o._auto = f.monthly == null || f.monthly === 875; if (o._auto) o.monthly = depositMo(); return o; }
 function fireSave(f) { store('fsp-fire', JSON.stringify(f)); }
 var FIRE_TYPES = [
   { k: 'lean', name: 'Lean FIRE', mult: 0.7, color: 'var(--s3)',
@@ -1928,7 +1944,7 @@ function openFire() {
     slider('age', 'Your age', 14, 70, 1, yrs) +
     slider('spend', 'Yearly spending in retirement', 10000, 200000, 1000, usd) +
     slider('monthly', 'Invest each month', 0, 3000, 25, usd) +
-    '<div class="muted">' + money(autoInvest(), 0) + ' every Monday ≈ ' + money(Math.round(autoInvest() * 52 / 12 / 25) * 25, 0) + '/mo</div>' +
+    '<div class="muted">' + depositNote() + '</div>' +
     slider('ret', 'Yearly return after inflation', 3, 10, 0.5, pc) +
     slider('wr', 'Safe withdrawal rate', 3, 5, 0.25, pc) +
     slider('retireAge', 'Normal retirement age (for Coast FIRE)', 50, 70, 1, yrs) +
@@ -1942,7 +1958,7 @@ function openFire() {
     '<div class="item"><b>Not advice</b><div class="muted" style="margin-top:4px">These are estimates for planning and motivation. Real returns go up and down.</div></div></div>';
   openSheet(h); fireDraw();
 }
-function fireSet(k, v) { var f = fireIn(); f[k] = v; fireSave(f); fireDraw(); }
+function fireSet(k, v) { var f = fireIn(); f[k] = v; if (k === 'monthly') f._auto = false; if (f._auto) f.monthly = null; delete f._auto; fireSave(f); fireDraw(); }
 function fireDraw() {
   var f = fireIn(), c = fireCalc(f), el = document.getElementById('fireCards'); if (!el) return;
   ['age', 'retireAge'].forEach(function (k) { var x = document.getElementById('fv-' + k); if (x) x.textContent = f[k]; });
@@ -2036,7 +2052,7 @@ function screenSpending() {
         '<div class="bar"><div style="width:' + Math.min(100, actPct * 100) + '%;background:' + catColor(cat) + '"></div><div class="goal" style="left:' + Math.min(99.5, goalPct * 100) + '%"></div></div>' +
         '<div class="muted" style="margin-top:4px">' + pct(actPct) + ' of income · plan ' + pct(goalPct) + '</div></div>';
     });
-    h += '</div><div class="muted" style="margin-top:8px">The line on each bar is your planned share of income. Investing counts your ' + money(autoInvest(), 0) + ' every Monday.</div></div>';
+    h += '</div><div class="muted" style="margin-top:8px">The line on each bar is your planned share of income. Investing counts what you actually deposited (your Net Worth tab).</div></div>';
   }
   h += '<div class="card"><div class="label">Income vs. outflow</div><div class="chart" id="ioBars"></div>' + legend([['Income', 'var(--s1)'], ['Outflow', 'var(--s2)']]) + '</div>';
   return h;
