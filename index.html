@@ -820,6 +820,7 @@ if (typeof module !== 'undefined') module.exports = FSP;
       overview: { quarters: [{ label: 'Q1', goal: 1400 }, { label: 'Q2', goal: 1700 }, { label: 'Q3', goal: 2300 }, { label: 'Q4', goal: 1600 }], yearGoal: 7000,
         sourceNames: ['Main job', 'Weekend gig', 'Family', 'Tutoring', 'Other'] },
       sources: ['Main job', 'Weekend gig', 'Family', 'Tutoring', 'Other'], shiftSource: 'Main job',
+      nwDue: (function () { var cur = +TODAY.slice(5, 7) - 1, last = 8, miss = []; for (var k = last + 1; k < cur; k++) miss.push(M[k]); return miss.length ? { month: cur - 1, missing: miss, label: M[cur - 1] + ' 30' } : null; })(),
       market: market(), settings: settingsOut(), shifts: real().shifts || sampleShifts(),
       monthly: months.map(function (mo) {
         var m = { name: mo.name, income: 0, expenses: 0, bySource: {}, byCategory: {}, goals: { Invest: .65, Spending: .15, Saving: .2 } };
@@ -857,6 +858,7 @@ if (typeof module !== 'undefined') module.exports = FSP;
     clearSchedule: function (s) { state = FSP.clearSchedule(state, s); },
     deleteRule: function (i) { state = FSP.deleteRule(state, i); },
     setSettings: function (p) { state.settings = state.settings || {}; if ('incomeGoal' in p) state.settings.incomeGoal = Number(p.incomeGoal) > 0 ? Number(p.incomeGoal) : null;
+      if ('nwReminder' in p) state.settings.nwReminder = !!p.nwReminder;
       if ('autoInvest' in p) state.settings.autoInvest = Number(p.autoInvest) >= 0 ? Number(p.autoInvest) : null;
       if ('taxRate' in p) state.settings.taxRate = Number(p.taxRate) > 0 && Number(p.taxRate) < 100 ? Number(p.taxRate) : null;
       if ('hourlyRate' in p) state.settings.hourlyRate = Number(p.hourlyRate) > 0 ? Number(p.hourlyRate) : null;
@@ -1696,6 +1698,7 @@ function openSettings() {
     var v = parseFloat(String(document.getElementById('aiAmt').value).replace(/[$,\s]/g, '')); if (!(v >= 0)) return toast('Enter an amount');
     act('setSettings', [{ autoInvest: v }], function () { toast('Saved'); }, function (d) { d.settings = d.settings || {}; d.settings.autoInvest = v; }); }) + '>Save</button></div></div>';
   h += '<div class="field"><span>Work shifts</span><button class="btn block" style="text-align:left;margin:0" ' + on(openShiftSettings) + '>' + (D.shifts && D.shifts.connected ? 'Rippling · connected' + (hourlyRate() ? ' · ' + money(hourlyRate()) + '/hr' + (taxRate() ? ', ' + taxRate() + '% tax' : '') : '') : 'Not connected') + ' ›</button></div>';
+  h += '<label class="chk"><input type="checkbox"' + (D.settings && D.settings.nwReminder === false ? '' : ' checked') + ' onchange="var v=this.checked; act(\'setSettings\', [{ nwReminder: v }], function () { toast(v ? \'Reminders on\' : \'Reminders off\'); }, function (d) { d.settings = d.settings || {}; d.settings.nwReminder = v; })"> Email me hourly after market close on month-end until Net Worth is updated</label>';
   h += '<label class="chk"><input type="checkbox"' + (store('fsp-checkin-off') === '1' ? '' : ' checked') + ' onchange="store(\'fsp-checkin-off\', this.checked ? null : \'1\')"> Ask “did you get paid today?” on paydays</label>';
   if (MODE === 'phone') h += '<button class="btn block" style="margin-top:18px" ' + on(function () {
     if (!confirm('Disconnect this phone from your sheet?')) return; store(CONN, null); store(CACHE, null); history.replaceState(null, '', location.pathname); D = null; closeSheet(); setupScreen(); }) + '>Disconnect this phone</button>';
@@ -1704,8 +1707,16 @@ function openSettings() {
 }
 
 // ---------- screens ----------
+function nwDueBanner() {
+  var d = D.nwDue; if (!d) return '';
+  var list = d.missing.length > 1 ? d.missing.slice(0, -1).join(', ') + ' & ' + d.missing[d.missing.length - 1] : d.label;
+  return '<div class="card" style="box-shadow:0 0 0 1.5px var(--accent)"><div style="font-weight:650">Time to update your Net Worth</div>' +
+    '<div class="sub" style="margin-top:4px">The market’s closed and fund prices are in. Enter your ' + esc(list) + ' balances in the Net Worth tab.</div>' +
+    (D.sheetUrl ? '<a class="btn primary block" style="margin-top:10px;text-align:center;text-decoration:none;display:block" href="' + esc(D.sheetUrl) + '" target="_blank" rel="noopener">Open my sheet</a>' : '') + '</div>';
+}
 function screenHome() {
   var st = nwStats(), mi = latestMonthWithData(), m = D.monthly[mi], h = '';
+  h += nwDueBanner();
   var qs = D.assistant.questions.length;
   if (qs) h += '<button class="alert" ' + on(function () { go('paydays'); }) + '><span>' + qs + ' payday question' + (qs > 1 ? 's' : '') + ' need' + (qs > 1 ? '' : 's') + ' you</span>›</button>';
   if (st) h += '<div class="card">' + nwHero(true) + '<div class="chart" id="homeNw"></div>' +
@@ -1791,6 +1802,10 @@ function afterIncome() {
 }
 
 function screenNetWorth() {
+  if (D.nwDue) return nwDueBanner() + screenNetWorthBody();
+  return screenNetWorthBody();
+}
+function screenNetWorthBody() {
   var st = nwStats(), nw = D.netWorth, h = '';
   if (!st) return '<div class="card empty">Fill in the Net Worth tab to see this.</div>';
   var e = nwMode === 'est' ? nwEstimate() : null;
