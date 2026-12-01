@@ -100,6 +100,8 @@
   .chart text { fill:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; }
   .tip { position:absolute; pointer-events:none; background:var(--ink); color:var(--bg); border-radius:8px; padding:6px 9px; font-size:12px; line-height:1.35; white-space:nowrap; transform:translate(-50%, -100%); top:0; opacity:0; transition:opacity .12s; z-index:2; }
   .tip b { font-weight:650; }
+  .tip .tr { display:flex; justify-content:space-between; gap:14px; }
+  .tip .tt { border-top:1px solid color-mix(in srgb, var(--bg) 35%, transparent); margin-top:3px; padding-top:3px; }
   .tip i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:5px; }
   nav { position:fixed; left:0; right:0; bottom:0; height:calc(env(safe-area-inset-bottom) + 58px); background:var(--bar);
     -webkit-backdrop-filter:saturate(1.6) blur(18px); backdrop-filter:saturate(1.6) blur(18px); border-top:1px solid var(--line); padding:5px 4px 0; z-index:5; }
@@ -1066,10 +1068,13 @@ function lineChart(id, labels, series, opts) {
     var i = Math.round((px * W / r.width - L) / ((W - L - R) / Math.max(1, n - 1))); i = Math.max(0, Math.min(n - 1, i));
     if (!series.some(function (se) { return se.values[i] != null; })) return hide();
     hg.style.display = ''; var xl = hg.querySelector('.xh'); xl.setAttribute('x1', x(i)); xl.setAttribute('x2', x(i));
-    var html = '<b>' + (opts.tipLabels || labels)[i] + '</b>';
+    var html = '<b>' + (opts.tipLabels || labels)[i] + '</b>', hasSolid = series.some(function (se) { return !se.dash && se.values[i] != null; }), sum = 0;
     series.forEach(function (se, k) { var c = hg.querySelector('.hd' + k), v = se.values[i];
-      if (v == null) { c.style.display = 'none'; return; } c.style.display = ''; c.setAttribute('cx', x(i)); c.setAttribute('cy', y(v));
-      html += '<br><i style="background:' + se.color + '"></i>' + (series.length > 1 ? esc(se.name) + ' ' : '') + money(v, 0); });
+      // Where a real point and its estimate meet, show the real number once.
+      if (v == null || (se.dash && hasSolid)) { c.style.display = 'none'; return; } c.style.display = ''; c.setAttribute('cx', x(i)); c.setAttribute('cy', y(v));
+      sum += v;
+      html += '<div class="tr"><span><i style="background:' + se.color + '"></i>' + (series.length > 1 ? esc(se.name.replace(/ est\.$/, '')) : '') + '</span><span>' + money(v, 0) + '</span></div>'; });
+    if (opts.tipTotal) html += '<div class="tr tt"><span>' + esc(opts.tipTotal) + (hasSolid ? '' : ' (est.)') + '</span><b>' + money(sum, 0) + '</b></div>';
     tip.innerHTML = html; tip.style.opacity = 1;
     tip.style.left = Math.max(64, Math.min(r.width - 64, x(i) * r.width / W)) + 'px';
   }
@@ -2001,7 +2006,7 @@ function afterNetWorth() {
   var e = nwMode === 'est' ? nwEstimate() : null, ser = [{ name: 'Cash', color: 'var(--s1)', values: cash }, { name: 'Investments', color: 'var(--s2)', values: inv }];
   if (e) { ser.push({ name: 'Cash est.', color: 'var(--s1)', values: estLine(cash[e.i], e.cash, e), dash: true });
     ser.push({ name: 'Investments est.', color: 'var(--s2)', values: estLine(inv[e.i], e.inv, e), dash: true }); }
-  lineChart('nwLine', D.months, ser, { zero: true, height: 190, tipLabels: tipMonths(e) });
+  lineChart('nwLine', D.months, ser, { zero: true, height: 190, tipLabels: tipMonths(e), tipTotal: 'Net worth' });
   var changes = nw.total.map(function (v, i) { return i > 0 && v != null && nw.total[i - 1] != null ? v - nw.total[i - 1] : null; });
   barChart('nwChange', D.months, [{ name: 'Change', values: changes }], { signed: true, height: 140, tipLabels: D.monthly.map(function (m) { return m.name; }) });
   drawProj();
