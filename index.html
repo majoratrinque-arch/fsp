@@ -1234,12 +1234,22 @@ function seasonal() {
   var cur = currentMonthIdx(), y = +D.today.slice(0, 4), dim = new Date(Date.UTC(y, cur + 1, 0)).getUTCDate(), frac = +D.today.slice(8, 10) / dim;
   var toDate = sum(mg.slice(0, cur)) + mg[cur] * frac, ytd = incomeYTD();
   if (!(toDate > 0)) return null;
-  var ratio = ytd / toDate, left = G.goal - toDate, projected = ytd + ratio * left;
-  var line = D.months.map(function () { return null; });
-  if (cur < 11) { line[cur] = ytd; var run = ytd + ratio * mg[cur] * (1 - frac); for (var k = cur + 1; k < 12; k++) { run += ratio * mg[k]; line[k] = run; } }
   var qShare = [0, 1, 2, 3].map(function (q) { return sum(mg.slice(q * 3, q * 3 + 3)) / G.goal; });
   var top = qShare.indexOf(Math.max.apply(null, qShare));
-  return { goal: G.goal, ytd: ytd, toDate: toDate, ratio: ratio, left: left, projected: projected, line: line, qShare: qShare, top: top,
+  var ratio = ytd / toDate, left = G.goal - toDate, rest = ratio, peakRatio = null;
+  // Once your busiest quarter is behind you, how it went says little about the slow months left,
+  // so the rest of the year follows your pace in the other months instead.
+  var peakDone = cur > top * 3 + 2 && qShare[top] > 0.26;
+  if (peakDone) {
+    var offPlan = 0, offEarned = 0, pkPlan = 0, pkEarned = 0;
+    for (var i = 0; i <= cur; i++) { var pl = i === cur ? mg[i] * frac : mg[i], inc = D.monthly[i].income || 0;
+      if (Math.floor(i / 3) === top) { pkPlan += pl; pkEarned += inc; } else { offPlan += pl; offEarned += inc; } }
+    if (offPlan > 0) { rest = offEarned / offPlan; peakRatio = pkPlan > 0 ? pkEarned / pkPlan : null; } else peakDone = false;
+  }
+  var projected = ytd + rest * left;
+  var line = D.months.map(function () { return null; });
+  if (cur < 11) { line[cur] = ytd; var run = ytd + rest * mg[cur] * (1 - frac); for (var k = cur + 1; k < 12; k++) { run += rest * mg[k]; line[k] = run; } }
+  return { goal: G.goal, ytd: ytd, toDate: toDate, ratio: ratio, rest: rest, peakDone: peakDone, peakRatio: peakRatio, left: left, projected: projected, line: line, qShare: qShare, top: top,
     early: toDate < G.goal * 0.1 };
 }
 // Calculated projection: ignores your goals. Each source's rest-of-year comes from how it has actually paid,
@@ -1371,9 +1381,11 @@ function goalProjectionBody(p) {
     row('Your plan through today', money(p.toDate, 0), 'Your quarterly goals, prorated to ' + dlabel(D.today).slice(4)) +
     row('Earned so far', money(p.ytd, 0), pct(p.ratio) + ' of plan') +
     row('Rest of the year in your plan', money(p.left, 0), pct(p.left / p.goal) + ' of the year’s goal is still ahead') +
-    row('Projected for the rest of the year', money(p.projected - p.ytd, 0), money(p.left, 0) + ' × ' + pct(p.ratio) + ', your pace so far') +
+    row('Projected for the rest of the year', money(p.projected - p.ytd, 0), money(p.left, 0) + ' × ' + pct(p.rest) + (p.peakDone ? ', your pace outside ' + Q[p.top] : ', your pace so far')) +
     '</div><div class="muted" style="margin-top:8px">Your goals put the most in Q' + (p.top + 1) + ' (' + Q[p.top] + '): ' + pct(p.qShare[p.top]) + ' of the year. ' +
-    'The projection keeps that shape, so a busy summer counts as summer, not as your new normal.' +
+    (p.peakDone
+      ? 'That stretch is behind you' + (p.peakRatio != null ? ' (you hit ' + pct(p.peakRatio) + ' of plan then)' : '') + ', so the months left are lighter in your plan and use your ' + pct(p.rest) + ' pace from the rest of the year, not your summer.'
+      : 'The projection keeps that shape, so a busy summer counts as summer, not as your new normal.') +
     (p.early ? ' It’s early in the year, so this will move a lot.' : '') + '</div></div>';
 }
 function reachedMonth(target) { if (!target) return null; var run = 0; for (var i = 0; i < 12; i++) { run += D.monthly[i].income; if (run >= target) return i; } return null; }
@@ -1942,7 +1954,7 @@ function openFire() {
     '<div id="fireCards"></div>' +
     '<div class="section">Your numbers</div><div class="card">' +
     slider('age', 'Your age', 14, 70, 1, yrs) +
-    slider('spend', 'Yearly spending in retirement', 10000, 200000, 1000, usd) +
+    slider('spend', 'Yearly spending in retirement', 10000, 500000, 1000, usd) +
     slider('monthly', 'Invest each month', 0, 3000, 25, usd) +
     '<div class="muted">' + depositNote() + '</div>' +
     slider('ret', 'Yearly return after inflation', 3, 10, 0.5, pc) +
