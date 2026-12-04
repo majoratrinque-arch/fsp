@@ -809,6 +809,10 @@ if (typeof module !== 'undefined') module.exports = FSP;
     }
     return { connected: true, list: list, fetched: 'just now' };
   }
+  function extra() { try { return JSON.parse(localStorage.getItem('fsp-sample-shifts') || '[]') || []; } catch (e) { return []; } }
+  function saveExtra(x) { try { localStorage.setItem('fsp-sample-shifts', JSON.stringify(x)); } catch (e) {} }
+  function withExtra(sh) { var x = extra(); if (!x.length) return sh; var o = {}; Object.keys(sh).forEach(function (k) { o[k] = sh[k]; }); o.connected = true;
+    o.list = (sh.list || []).concat(x).sort(function (a, b) { return a.start < b.start ? -1 : 1; }); return o; }
   function real() { try { return JSON.parse(localStorage.getItem('fsp-real-extras') || '{}') || {}; } catch (e) { return {}; } }
   // Your real rate and tax show in sample mode unless you change them there.
   function settingsOut() { var r = real(), o = {}; Object.keys(state.settings || {}).forEach(function (k) { o[k] = state.settings[k]; });
@@ -816,14 +820,14 @@ if (typeof module !== 'undefined') module.exports = FSP;
   function dashboard() {
     var a = FSP.resolve(model, state); a.year = Y;
     return {
-      sample: true, apiVersion: 5, updated: 'just now', today: TODAY, months: M.map(function (m) { return m.slice(0, 3); }),
+      sample: true, apiVersion: 6, updated: 'just now', today: TODAY, months: M.map(function (m) { return m.slice(0, 3); }),
       netWorth: { accounts: [{ name: 'Checking', type: 'cash', values: nwVals.chase }, { name: 'Brokerage', type: 'investments', values: nwVals.fid }],
         total: nwVals.chase.map(function (v, i) { return v == null ? null : v + nwVals.fid[i]; }), contributions: nwVals.contrib, dividends: nwVals.div, investPct: nwVals.pct, lastMonth: 8 },
       overview: { quarters: [{ label: 'Q1', goal: 1400 }, { label: 'Q2', goal: 1700 }, { label: 'Q3', goal: 2300 }, { label: 'Q4', goal: 1600 }], yearGoal: 7000,
         sourceNames: ['Main job', 'Weekend gig', 'Family', 'Tutoring', 'Other'] },
       sources: ['Main job', 'Weekend gig', 'Family', 'Tutoring', 'Other'], shiftSource: 'Main job',
       nwDue: (function () { var cur = +TODAY.slice(5, 7) - 1, last = 8, miss = []; for (var k = last + 1; k < cur; k++) miss.push(M[k]); return miss.length ? { month: cur - 1, missing: miss, label: M[cur - 1] + ' 30' } : null; })(),
-      market: market(), settings: settingsOut(), shifts: real().shifts || sampleShifts(),
+      market: market(), settings: settingsOut(), shifts: withExtra(real().shifts || sampleShifts()),
       monthly: months.map(function (mo) {
         var m = { name: mo.name, income: 0, expenses: 0, bySource: {}, byCategory: {}, goals: { Invest: .65, Spending: .15, Saving: .2 } };
         mo.rows.forEach(function (r) { var inc = +r.incomeAmount || 0, exp = +r.expenseAmount || 0;
@@ -859,6 +863,9 @@ if (typeof module !== 'undefined') module.exports = FSP;
     setSchedule: function (s, t, d, d2, h) { state = FSP.setSchedule(state, s, t, d, d2, h); },
     clearSchedule: function (s) { state = FSP.clearSchedule(state, s); },
     deleteRule: function (i) { state = FSP.deleteRule(state, i); },
+    addShift: function (day, f, t, title) { var x = extra(), mins = function (v) { return +v.slice(0, 2) * 60 + +v.slice(3, 5); }, len = mins(t) - mins(f); if (len <= 0) len += 1440;
+      x.push({ uid: 'fsp-' + Date.now(), title: title || 'Extra shift', notes: 'Added in FSP', start: day + 'T' + f, end: day + 'T' + t, hours: Math.round(len / 60 * 100) / 100, manual: true }); saveExtra(x); },
+    removeShift: function (uid) { saveExtra(extra().filter(function (e) { return e.uid !== uid; })); },
     setSettings: function (p) { state.settings = state.settings || {}; if ('incomeGoal' in p) state.settings.incomeGoal = Number(p.incomeGoal) > 0 ? Number(p.incomeGoal) : null;
       if ('nwReminder' in p) state.settings.nwReminder = !!p.nwReminder;
       if ('autoInvest' in p) state.settings.autoInvest = Number(p.autoInvest) >= 0 ? Number(p.autoInvest) : null;
@@ -878,7 +885,7 @@ if (typeof module !== 'undefined') module.exports = FSP;
 </script>
 <script>
 // ---------- connection: inside Google (google.script.run), demo mock, or home-screen app (private key) ----------
-var CONN = 'fsp-connection-v1', CACHE, NEED_API = 5;
+var CONN = 'fsp-connection-v1', CACHE, NEED_API = 6;
 ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (t) { document.addEventListener(t, function (e) { e.preventDefault(); }, { passive: false }); });
 document.addEventListener('touchmove', function (e) { if (e.touches && e.touches.length > 1) e.preventDefault(); }, { passive: false });
 function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { return null; } }
@@ -1500,7 +1507,11 @@ function openCheckin(due) {
 }
 
 // ---------- work shifts (Rippling calendar feed, read by your Google script) ----------
-function shiftData() { return D && D.shifts && D.shifts.connected ? D.shifts : null; }
+// A shift you added drops out once Rippling shows one at the same time, so it's never counted twice.
+function shiftData() { var sd = D && D.shifts && D.shifts.connected ? D.shifts : null; if (!sd || !sd.list) return sd;
+  var feed = sd.list.filter(function (e) { return !e.manual; });
+  var list = sd.list.filter(function (e) { return !e.manual || !feed.some(function (f) { return f.start < e.end && e.start < f.end; }); });
+  if (list.length === sd.list.length) return sd; var o = {}; Object.keys(sd).forEach(function (k) { o[k] = sd[k]; }); o.list = list; return o; }
 function hourlyRate() { return D.settings && D.settings.hourlyRate || null; }
 function nowStr() { var n = new Date(); function p(x) { return (x < 10 ? '0' : '') + x; }
   return n.getFullYear() + '-' + p(n.getMonth() + 1) + '-' + p(n.getDate()) + 'T' + p(n.getHours()) + ':' + p(n.getMinutes()); }
@@ -1546,6 +1557,7 @@ function shiftsSection() {
       return hg.gap > 0 ? '<div class="sub" style="margin-top:10px;color:var(--ink)">About <b>' + Math.ceil(hg.hours) + ' extra hours</b> (≈ ' + Math.ceil(hg.shifts) + ' shifts) beyond your projection would get you to ' + money(goals().goal, 0) + '</div>'
         : '<div class="sub" style="margin-top:10px;color:var(--ink)">On track to pass ' + money(goals().goal, 0) + ' with about ' + Math.floor(-hg.hours) + ' hours to spare</div>'; })() +
     '<div class="muted" style="margin-top:10px">Last 30 days: ' + st.recent.length + ' shift' + (st.recent.length === 1 ? '' : 's') + ', ' + hrs(st.hRecent) + (hourlyRate() ? ' · ' + grossPay(st.hRecent, true) : '') + '</div>' +
+    '<button class="btn block" style="margin-top:10px" ' + on(openAddShift) + '>+ Add a shift that wasn’t scheduled</button>' +
     (hourlyRate() ? '' : '<button class="btn block" style="margin-top:10px" ' + on(openShiftSettings) + '>Add your hourly rate to see pay</button>') +
     (hourlyRate() ? '<div class="muted" style="margin-top:8px">Pay shown before tax at ' + money(hourlyRate()) + '/hr' + (taxRate() ? '. Take-home is about ' + (100 - taxRate()) + '% of it.' : '') + '</div>' : '') +
     '<div class="muted" style="margin-top:8px;cursor:pointer" ' + on(openShiftSettings) + '>From Rippling' + (sd.fetched ? ' · checked ' + esc(sd.fetched) : '') + ' · Shift settings ›</div></div>';
@@ -1587,6 +1599,73 @@ function openShiftSettings() {
 function netRate() { var r = hourlyRate(); return r ? r * (1 - taxRate() / 100) : null; }
 function hashStr(t) { var x = 0; for (var i = 0; i < t.length; i++) x = (x * 31 + t.charCodeAt(i)) | 0; return Math.abs(x); }
 function typicalShift() { return 4; } // a standard extra shift is 4 hours
+
+// ---------- your next paycheck from the shifts it covers ----------
+function shiftChecks() { return D.assistant.timeline.filter(function (t) { return t.kind === 'income' && isShiftSource(t.name) && t.date && +t.amount > 0; })
+  .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }); }
+function hoursIn(list, from, to) { return sum(list.filter(function (e) { var d = e.start.slice(0, 10); return d >= from && d <= to; }).map(function (e) { return e.hours; })); }
+function defaultLag(payday) { var wd = dt(payday).getUTCDay(); return wd === 0 ? 7 : wd; } // the Mon–Sun week before payday
+// Which week a paycheck pays for, worked out by lining your past paychecks up against your Rippling hours.
+function payLag(payday) {
+  var sd = shiftData(), first = sd && sd.list && sd.list.length ? sd.list[0].start.slice(0, 10) : null, def = defaultLag(payday);
+  var cs = first ? shiftChecks().filter(function (c) { return addDaysStr(c.date, -20) >= first && c.date <= D.today; }).slice(-10) : [];
+  if (cs.length < 3) return { lag: def, auto: false };
+  var best = null, order = [def]; for (var l = 0; l <= 13; l++) if (l !== def) order.push(l);
+  order.forEach(function (lag) {
+    var hs = cs.map(function (c) { return hoursIn(sd.list, addDaysStr(c.date, -lag - 6), addDaysStr(c.date, -lag)); }), a = cs.map(function (c) { return +c.amount; });
+    var hh = sum(hs.map(function (h) { return h * h; })); if (!hh) return;
+    var k = sum(hs.map(function (h, i) { return h * a[i]; })) / hh, err = sum(hs.map(function (h, i) { return Math.pow(a[i] - k * h, 2); }));
+    if (!best || err < best.err * 0.95) best = { lag: lag, err: err };
+  });
+  return best ? { lag: best.lag, auto: true, n: cs.length } : { lag: def, auto: false };
+}
+function shiftPaydays() {
+  var sc = D.assistant.schedules.filter(function (s) { return isShiftSource(s.source) && s.next; })[0], cs = shiftChecks(), last = cs.length ? cs[cs.length - 1].date : null;
+  var next = sc ? sc.next : last ? addDaysStr(last, 7) : null; if (!next) return null;
+  while (next < D.today) next = addDaysStr(next, 7);
+  if (next === D.today && cs.some(function (c) { return c.date === D.today; })) next = addDaysStr(next, 7);
+  return { source: sc ? sc.source : cs[cs.length - 1].name, days: [next, addDaysStr(next, 7)] };
+}
+function paycheckEst(payday) {
+  var sd = shiftData(); if (!sd || !sd.list || !hourlyRate()) return null;
+  var L = payLag(payday), to = addDaysStr(payday, -L.lag), from = addDaysStr(to, -6), now = nowStr();
+  var list = sd.list.filter(function (e) { var d = e.start.slice(0, 10); return d >= from && d <= to; });
+  var done = list.filter(function (e) { return e.end <= now; }), h = sum(list.map(function (e) { return e.hours; })), hDone = sum(done.map(function (e) { return e.hours; }));
+  return { payday: payday, from: from, to: to, list: list, hours: h, hDone: hDone, hLeft: h - hDone, net: h * netRate(), gross: h * hourlyRate(), lag: L };
+}
+function payRow(e, now) {
+  return '<div class="row"><span>' + dlabel(e.start.slice(0, 10)) + ' · ' + clock(e.start) + '–' + clock(e.end) +
+    '<br><span class="muted">' + (e.end > now ? 'Scheduled' : 'Worked') + (e.manual ? ' · added by you · <a href="#" style="color:var(--accent)" ' + on(function (ev) { ev.preventDefault();
+      if (confirm('Remove this shift?')) act('removeShift', [e.uid], function () { toast('Shift removed'); }); }) + '>Remove</a>' : '') + '</span></span>' +
+    '<span class="num" style="text-align:right;white-space:nowrap">' + hrs(e.hours) + '<br><span class="muted">' + estPay(e.hours) + '</span></span></div>';
+}
+function paycheckCard() {
+  var pd = shiftPaydays(); if (!pd) return '';
+  var p = paycheckEst(pd.days[0]); if (!p) return '';
+  var n2 = paycheckEst(pd.days[1]), now = nowStr();
+  var h = '<div class="section">Next paycheck</div><div class="card"><div class="row"><div class="label" style="margin:0">' + esc(pd.source) + ' · ' + (p.payday === D.today ? 'today' : esc(dlabel(p.payday))) + '</div></div>' +
+    '<div class="big" style="margin-top:6px">≈ ' + money(p.net, 0) + '</div><div class="sub">' + (taxRate() ? 'take-home · ' + money(p.gross, 0) + ' before tax' : 'before tax') + ' · ' + hrs(p.hours) +
+    (p.hLeft > 0 ? ' (' + hrs(p.hLeft) + ' still scheduled)' : '') + '</div>';
+  h += p.list.length ? '<div class="list" style="margin-top:10px">' + p.list.map(function (e) { return payRow(e, now); }).join('') + '</div>' : '<div class="muted" style="margin-top:10px">No shifts in this pay week yet.</div>';
+  h += '<button class="btn block" style="margin-top:10px" ' + on(openAddShift) + '>+ Add a shift I worked</button>';
+  h += '<div class="muted" style="margin-top:10px">Pays for ' + dlabel(p.from) + ' – ' + dlabel(p.to) + (p.lag.auto ? ', matched to your last ' + p.lag.n + ' paychecks.' : ', the week before payday (FSP will match it to your paychecks once it has a few).') + '</div>';
+  if (n2 && n2.hours) h += '<div class="muted" style="margin-top:6px">After that, ' + esc(dlabel(n2.payday)) + ': ≈ ' + money(n2.net, 0) + ' for ' + hrs(n2.hours) + ' so far (' + dlabel(n2.from).slice(4) + '–' + dlabel(n2.to).slice(4) + ').</div>';
+  return h + '</div>';
+}
+function openAddShift() {
+  var sd = shiftData(), counts = {};
+  (sd && sd.list || []).forEach(function (e) { if (!e.manual) counts[e.title] = (counts[e.title] || 0) + 1; });
+  var title = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; })[0] || 'Extra shift';
+  var h = '<h2>Add a shift</h2><div class="muted">For a shift you worked that wasn’t on your Rippling schedule. It counts in your hours and your paycheck estimate. If Rippling adds it later, FSP only counts it once.</div>' +
+    '<label class="field"><span>Day</span><input class="input" type="date" id="asDay" value="' + D.today + '"></label>' +
+    '<div class="grid2"><label class="field"><span>Start</span><input class="input" type="time" id="asFrom" value="09:00"></label><label class="field"><span>End</span><input class="input" type="time" id="asTo" value="13:00"></label></div>' +
+    '<label class="field"><span>What</span><input class="input" id="asTitle" value="' + esc(title) + '"></label>' +
+    '<button class="btn primary block" style="margin-top:14px" ' + on(function () {
+      var day = document.getElementById('asDay').value, f = document.getElementById('asFrom').value, t = document.getElementById('asTo').value;
+      if (!day || !f || !t) return toast('Pick a day and times');
+      toast('Saving…'); act('addShift', [day, f, t, document.getElementById('asTitle').value.trim()], function () { toast('Shift added'); }); }) + '>Add shift</button>';
+  openSheet(h);
+}
 function spendPerDay() { var mi = latestMonthWithData(), sp = 0, n = 0;
   for (var k = Math.max(0, mi - 2); k <= mi; k++) { sp += D.monthly[k].byCategory.Spending || 0; n++; } return sp / (n * 30.4); }
 function monthlyIncomeAvg() { var mi = latestMonthWithData(), t = 0, n = 0; for (var k = Math.max(0, mi - 3); k < mi; k++) { t += D.monthly[k].income; n++; } return n ? t / n : D.monthly[mi].income; }
@@ -1777,7 +1856,9 @@ function screenHome() {
   if (sch.length) {
     var soon = sch.filter(function (s) { return s.next === sch[0].next; });
     var paid = sch[0].next === D.today && soon.every(function (s) { return D.assistant.timeline.some(function (t) { return t.kind === 'income' && t.name === s.source && t.date === D.today; }); });
-    h += '<div class="card"><div class="label">Next payday</div><div class="big">' + (sch[0].next === D.today ? 'Today' + (paid ? ' · paid ✓' : '') : esc(sch[0].nextLabel)) + '</div><div class="sub">' + soon.map(function (s) { return esc(s.source); }).join(' & ') + '</div></div>';
+    var pe = soon.some(function (s) { return isShiftSource(s.source); }) && !paid ? paycheckEst(sch[0].next) : null;
+    h += '<div class="card"' + (pe ? ' style="cursor:pointer" ' + on(function () { go('income'); }) : '') + '><div class="label">Next payday</div><div class="big">' + (sch[0].next === D.today ? 'Today' + (paid ? ' · paid ✓' : '') : esc(sch[0].nextLabel)) + '</div><div class="sub">' + soon.map(function (s) { return esc(s.source); }).join(' & ') + '</div>' +
+      (pe ? '<div class="sub" style="margin-top:6px;color:var(--ink)">' + esc(soon.filter(function (s) { return isShiftSource(s.source); })[0].source) + ': ≈ <b>' + money(pe.net, 0) + '</b>' + (taxRate() ? ' take-home' : '') + ' for ' + hrs(pe.hours) + ' (' + dlabel(pe.from).slice(4) + '–' + dlabel(pe.to).slice(4) + ') ›</div>' : '') + '</div>';
   }
   return h;
 }
@@ -1801,6 +1882,7 @@ function screenIncome() {
     ' · <a href="#" style="color:var(--accent);font-weight:600" ' + on(function (ev) { ev.preventDefault(); openGoal(); }) + '>change</a></div>';
   h += '<div class="chart" id="incChart"></div>' + (incomeView === 'ytd' && g.goal ? legend([['Earned', 'var(--s1)'], ['Projected', 'var(--s2)'], ['Plan for ' + money(g.goal, 0), '', true]]) : '') + '</div>';
   h += projectionCard();
+  h += paycheckCard();
   h += shiftsSection();
   h += '<div class="card"><div class="label">By source</div>';
   h += srcs.length ? '<div class="list">' + srcs.map(function (s) {
